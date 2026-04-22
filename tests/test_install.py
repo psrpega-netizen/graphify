@@ -8,6 +8,10 @@ PLATFORMS = {
     "claude": (".claude/skills/graphify/SKILL.md",),
     "codex": (".agents/skills/graphify/SKILL.md",),
     "opencode": (".config/opencode/skills/graphify/SKILL.md",),
+    "kilo": (
+        ".config/kilo/skills/graphify/SKILL.md",
+        ".config/kilo/command/graphify.md",
+    ),
     "claw": (".openclaw/skills/graphify/SKILL.md",),
     "droid": (".factory/skills/graphify/SKILL.md",),
     "trae": (".trae/skills/graphify/SKILL.md",),
@@ -18,8 +22,14 @@ PLATFORMS = {
 
 def _install(tmp_path, platform):
     from graphify.__main__ import install
-    with patch("graphify.__main__.Path.home", return_value=tmp_path):
-        install(platform=platform)
+
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        with patch("graphify.__main__.Path.home", return_value=tmp_path):
+            install(platform=platform)
+    finally:
+        os.chdir(cwd)
 
 
 def test_install_default_claude(tmp_path):
@@ -77,8 +87,17 @@ def test_codex_skill_contains_spawn_agent():
 def test_opencode_skill_contains_mention():
     """OpenCode skill file must reference @mention."""
     import graphify
+
     skill = (Path(graphify.__file__).parent / "skill-opencode.md").read_text()
     assert "@mention" in skill
+
+
+def test_kilo_skill_mentions_task_tool():
+    """Kilo skill file should use the native Task tool flow."""
+    import graphify
+
+    skill = (Path(graphify.__file__).parent / "skill-kilo.md").read_text()
+    assert "Task" in skill
 
 
 def test_claw_skill_is_sequential():
@@ -94,8 +113,25 @@ def test_all_skill_files_exist_in_package():
     """All installable platform skill files must be present in the installed package."""
     import graphify
     pkg = Path(graphify.__file__).parent
-    for name in ("skill.md", "skill-codex.md", "skill-opencode.md", "skill-claw.md", "skill-windows.md", "skill-droid.md", "skill-trae.md"):
+    for name in (
+        "skill.md",
+        "skill-codex.md",
+        "skill-opencode.md",
+        "skill-kilo.md",
+        "skill-claw.md",
+        "skill-windows.md",
+        "skill-droid.md",
+        "skill-trae.md",
+        "skill-kiro.md",
+    ):
         assert (pkg / name).exists(), f"Missing: {name}"
+
+
+def test_kilo_command_file_exists_in_package():
+    import graphify
+
+    pkg = Path(graphify.__file__).parent
+    assert (pkg / "command-kilo.md").exists()
 
 
 def test_claude_install_registers_claude_md(tmp_path):
@@ -119,6 +155,20 @@ def _agents_install(tmp_path, platform):
 def _agents_uninstall(tmp_path, platform=""):
     from graphify.__main__ import _agents_uninstall as _uninstall_fn
     _uninstall_fn(tmp_path, platform=platform)
+
+
+def _kilo_install(project_dir, home_dir):
+    from graphify.__main__ import _kilo_install as _install_fn
+
+    with patch("graphify.__main__.Path.home", return_value=home_dir):
+        _install_fn(project_dir)
+
+
+def _kilo_uninstall(project_dir, home_dir):
+    from graphify.__main__ import _kilo_uninstall as _uninstall_fn
+
+    with patch("graphify.__main__.Path.home", return_value=home_dir):
+        _uninstall_fn(project_dir)
 
 
 def test_codex_agents_install_writes_agents_md(tmp_path):
@@ -225,6 +275,109 @@ def test_opencode_agents_uninstall_removes_plugin(tmp_path):
     if config_file.exists():
         config = _json.loads(config_file.read_text())
         assert not any("graphify.js" in p for p in config.get("plugin", []))
+
+
+def test_kilo_agents_install_writes_agents_md(tmp_path):
+    _agents_install(tmp_path, "kilo")
+    assert (tmp_path / "AGENTS.md").exists()
+
+
+def test_kilo_agents_install_writes_plugin(tmp_path):
+    _agents_install(tmp_path, "kilo")
+    plugin = tmp_path / ".kilo" / "plugins" / "graphify.js"
+    assert plugin.exists()
+    assert "tool.execute.before" in plugin.read_text()
+
+
+def test_kilo_agents_install_registers_plugin_in_config(tmp_path):
+    import json as _json
+
+    _agents_install(tmp_path, "kilo")
+    config_file = tmp_path / ".kilo" / "kilo.json"
+    assert config_file.exists()
+    config = _json.loads(config_file.read_text())
+    assert (
+        tmp_path / ".kilo" / "plugins" / "graphify.js"
+    ).resolve().as_uri() in config.get("plugin", [])
+
+
+def test_kilo_agents_install_merges_existing_config(tmp_path):
+    import json as _json
+
+    config_file = tmp_path / ".kilo" / "kilo.json"
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text(
+        _json.dumps({"model": "anthropic/claude-sonnet", "plugin": []})
+    )
+    _agents_install(tmp_path, "kilo")
+    config = _json.loads(config_file.read_text())
+    assert config["model"] == "anthropic/claude-sonnet"
+    assert (
+        tmp_path / ".kilo" / "plugins" / "graphify.js"
+    ).resolve().as_uri() in config["plugin"]
+
+
+def test_kilo_agents_install_prefers_existing_jsonc_config(tmp_path):
+    import json as _json
+
+    config_file = tmp_path / ".kilo" / "kilo.jsonc"
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text(
+        _json.dumps({"model": "anthropic/claude-haiku", "plugin": []})
+    )
+    _agents_install(tmp_path, "kilo")
+    config = _json.loads(config_file.read_text())
+    assert config["model"] == "anthropic/claude-haiku"
+    assert (
+        tmp_path / ".kilo" / "plugins" / "graphify.js"
+    ).resolve().as_uri() in config["plugin"]
+    assert not (tmp_path / ".kilo" / "kilo.json").exists()
+
+
+def test_kilo_agents_install_idempotent(tmp_path):
+    import json as _json
+
+    _agents_install(tmp_path, "kilo")
+    _agents_install(tmp_path, "kilo")
+    content = (tmp_path / "AGENTS.md").read_text()
+    config = _json.loads((tmp_path / ".kilo" / "kilo.json").read_text())
+    plugin_uri = (tmp_path / ".kilo" / "plugins" / "graphify.js").resolve().as_uri()
+    assert content.count("## graphify") == 1
+    assert config["plugin"].count(plugin_uri) == 1
+
+
+def test_kilo_install_writes_global_and_project_artifacts(tmp_path):
+    home_dir = tmp_path / "home"
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    home_dir.mkdir()
+    _kilo_install(project_dir, home_dir)
+    assert (home_dir / ".config" / "kilo" / "skills" / "graphify" / "SKILL.md").exists()
+    assert (home_dir / ".config" / "kilo" / "command" / "graphify.md").exists()
+    assert (project_dir / "AGENTS.md").exists()
+    assert (project_dir / ".kilo" / "plugins" / "graphify.js").exists()
+
+
+def test_kilo_uninstall_removes_plugin_registration_and_command(tmp_path):
+    import json as _json
+
+    home_dir = tmp_path / "home"
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    home_dir.mkdir()
+    _kilo_install(project_dir, home_dir)
+    _kilo_uninstall(project_dir, home_dir)
+    assert not (home_dir / ".config" / "kilo" / "command" / "graphify.md").exists()
+    assert not (
+        home_dir / ".config" / "kilo" / "skills" / "graphify" / "SKILL.md"
+    ).exists()
+    assert not (project_dir / ".kilo" / "plugins" / "graphify.js").exists()
+    config_file = project_dir / ".kilo" / "kilo.json"
+    if config_file.exists():
+        config = _json.loads(config_file.read_text())
+        assert (
+            project_dir / ".kilo" / "plugins" / "graphify.js"
+        ).resolve().as_uri() not in config.get("plugin", [])
 
 
 # ── Cursor ────────────────────────────────────────────────────────────────────
